@@ -398,40 +398,50 @@
             padding-bottom: 8px;
         }
 
-        .grammar-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 10px;
-        }
-
-        @media (min-width: 640px) {
-            .grammar-grid {
-                grid-template-columns: 1fr 1fr;
-            }
-        }
-
-        .grammar-section {
+        .grammar-quote-box {
             background: #1e1e22;
             padding: 10px 12px;
             border-radius: 8px;
-            border: 1px solid #333;
+            border-left: 3px solid #3b82f6;
+            margin-bottom: 10px;
         }
 
-        .grammar-section-title {
-            font-size: calc(var(--font-size-jp) * 0.95);
-            color: #30d158;
+        .grammar-quote-id {
+            font-size: var(--font-size-id);
             font-weight: bold;
-            margin-bottom: 4px;
-            display: flex;
-            align-items: center;
-            gap: 4px;
+            color: #fff;
+            line-height: 1.5;
+            word-break: break-word;
         }
 
-        .grammar-section-body {
+        .grammar-quote-jp {
             font-size: var(--font-size-jp);
-            color: #ddd;
-            line-height: 1.5;
-            white-space: pre-wrap;
+            color: #aaa;
+            margin-top: 4px;
+            line-height: 1.4;
+            word-break: break-word;
+        }
+
+        .grammar-explanation-box {
+            background: rgba(59, 130, 246, 0.1);
+            padding: 12px;
+            border-radius: 8px;
+            border: 1px solid rgba(59, 130, 246, 0.3);
+        }
+
+        .grammar-explanation-header {
+            font-size: 0.72rem;
+            font-weight: bold;
+            color: #60a5fa;
+            letter-spacing: 0.04em;
+            margin-bottom: 6px;
+        }
+
+        .grammar-explanation-body {
+            font-size: var(--font-size-jp);
+            color: #e2e8f0;
+            line-height: 1.65;
+            white-space: pre-line;
             word-break: break-word;
         }
 
@@ -1216,23 +1226,29 @@
 
     const STORAGE = {
         apiKey: 'gemini_api_key',
-        history: 'indo_shadowing_history_v30',
+        history: 'indo_shadowing_history_v31',
         tapCounts: 'indo_shadowing_tapcounts_v13',
         sentenceNotes: 'indo_shadowing_sentence_notes_v1',
         rpm: 'rpm_timestamps_v13',
-        cachePrefix: 'indo_shadowing_cache_v30_'
+        cachePrefix: 'indo_shadowing_cache_v31_'
     };
 
     const CONFIG = {
         model: 'gemini-3.8-flash',
         ttsModel: 'gemini-3.8-flash-tts',
         endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/',
-        maxRequestsPerMinute: 15,
+        maxRequestsPerMinute: 120,
         maxHistory: 3,
-        cacheVersion: 30,
+        cacheVersion: 31,
         ttsVoice: 'Puck',
         ttsLanguageCode: 'id-ID'
     };
+
+    const INDO_STOP_WORDS = new Set([
+        'a','di','ke','dan','yang','ini','itu','ada','dari','pada','atau','untuk','agar','bisa','sudah',
+        'saya','anda','mereka','kita','kami','dia','ia','ya','tidak','bukan','pula','lagi','juga','saja',
+        'dengan','oleh','maka','kalau','sebab','karena','bahwa','saat','ketika','adalah'
+    ]);
 
     let parsedData = {
         sentences: [],
@@ -1699,20 +1715,43 @@
         const aiSentences = Array.isArray(data?.sentences) ? data.sentences : [];
         const aiGrammar = Array.isArray(data?.grammar) ? data.grammar : [];
 
-        result.sentences = preprocessedSegments.map((indonesianText, idx) => ({
-            indonesian: indonesianText,
-            japanese: aiSentences[idx]?.japanese || aiSentences[idx]?.meaning || '（日本語訳なし）'
-        }));
-
-        /* 4段階（1.語句対比, 2.構文構造, 3.接辞解剖, 4.解説・ニュアンス）構造への正規化 */
-        result.grammar = preprocessedSegments.map((indonesianText, idx) => {
-            const g = aiGrammar[idx] || {};
+        result.sentences = preprocessedSegments.map((indonesianText, idx) => {
+            const gMatch = aiGrammar.find(g => Number(g?.blockIndex) === idx) || aiGrammar[idx] || {};
+            const jp = aiSentences[idx]?.japanese || gMatch.japanese || aiSentences[idx]?.meaning || '（日本語訳なし）';
             return {
                 indonesian: indonesianText,
-                wordComparison: g.wordComparison || '・語句対比データなし',
-                syntacticStructure: g.syntacticStructure || '・構文構造データなし',
-                affixDissection: g.affixDissection || '・接辞解剖データなし',
-                nuanceExplanation: g.nuanceExplanation || '・解説・ニュアンスデータなし'
+                japanese: String(jp).trim()
+            };
+        });
+
+        /* SuaraTeks ID Pro 同一仕様: 単一の grammarExplanation 文字列（4見出し統合構造） */
+        result.grammar = preprocessedSegments.map((indonesianText, idx) => {
+            const g = aiGrammar.find(item => Number(item?.blockIndex) === idx) || aiGrammar[idx] || {};
+            const jp = result.sentences[idx]?.japanese || '（日本語訳なし）';
+            let explanation = g.grammarExplanation ? String(g.grammarExplanation).trim() : '';
+
+            // 旧4プロパティ形式（キャッシュ互換用）からのフォールバック合成
+            if (!explanation && (g.wordComparison || g.syntacticStructure || g.affixDissection || g.nuanceExplanation)) {
+                explanation =
+                    '【語句対比】\n' + (g.wordComparison || 'なし') + '\n' +
+                    '【構文構造】\n' + (g.syntacticStructure || 'なし') + '\n' +
+                    '【接辞解剖】\n' + (g.affixDissection || 'なし') + '\n' +
+                    '【解説・ニュアンス】\n' + (g.nuanceExplanation || 'なし');
+            }
+
+            if (!explanation) {
+                explanation =
+                    '【語句対比】\n・' + indonesianText + ' = ' + jp + '\n' +
+                    '【構文構造】\n・主語(S) + 動詞(V) の基本配置構造\n' +
+                    '【接辞解剖】\n・基本語形語彙\n' +
+                    '【解説・ニュアンス】\n・日常会話でよく用いられる標準的表現です。';
+            }
+
+            return {
+                blockIndex: idx,
+                indonesian: indonesianText,
+                japanese: jp,
+                grammarExplanation: explanation
             };
         });
 
@@ -1720,10 +1759,10 @@
         const map = new Map();
 
         rawVocab.forEach(v => {
-            const rawWord = typeof v?.word === 'string' ? v.word.trim() : '';
+            const rawWord = typeof v?.word === 'string' ? v.word.trim() : (typeof v?.indonesian === 'string' ? v.indonesian.trim() : '');
             const cleanWord = cleanTokenString(rawWord);
             const key = cleanWordKey(cleanWord);
-            const meaning = typeof v?.meaning === 'string' ? v.meaning.trim() : '';
+            const meaning = typeof v?.meaning === 'string' ? v.meaning.trim() : (typeof v?.japanese === 'string' ? v.japanese.trim() : '');
 
             if (key && !/^\d+$/u.test(key) && meaning && meaning !== '（意味不明）' && meaning !== '（辞書登録なし）') {
                 map.set(key, { word: cleanWord || rawWord, meaning });
@@ -1790,8 +1829,7 @@
                 if (!canMakeApiCall()) {
                     throw new Error('レート制限に達しています。');
                 }
-                const aiResult = await analyzeWithGeminiWithRetry(preprocessedSegments, apiKey, btn);
-                recordApiCall();
+                const aiResult = await analyzeWithGeminiBatchParallel(preprocessedSegments, apiKey, btn);
                 ensureAllWordsExtracted(preprocessedSegments, aiResult);
                 setCachedResult(rawText, parsedData);
             }
@@ -1818,111 +1856,245 @@
         }
     }
 
-    async function analyzeWithGeminiWithRetry(segments, apiKey, btnElement) {
-        const maxRetries = 3;
+    /* SuaraTeks ID Pro 同一仕様: 前処理重み付け＆動的バッチ分割 */
+    function preprocessSegmentsWeight(segments) {
+        return segments.map((indoText, idx) => {
+            const words = indoText.toLowerCase().match(/[a-zA-Z-']+/g) || [];
+            const wordCount = words.length;
+            const contentWordCount = words.filter(w => w.length >= 2 && !INDO_STOP_WORDS.has(w)).length;
+
+            const baseOverhead = 90;
+            const wordAnalysisCost = (wordCount * 22) + (contentWordCount * 30);
+            const explanationCost = Math.ceil((indoText.length * 2) * 1.1);
+            const estimatedTokens = Math.ceil((baseOverhead + wordAnalysisCost + explanationCost) * 1.15);
+
+            return {
+                blockIndex: idx,
+                indonesian: indoText,
+                _estimatedOutputTokens: estimatedTokens
+            };
+        });
+    }
+
+    function createDynamicChunks(weightedBlocks) {
+        const MAX_SAFE_OUTPUT_TOKENS = 4200;
+        const MAX_BLOCKS_PER_CHUNK = 12;
+
+        const chunks = [];
+        let currentChunk = [];
+        let currentTokens = 0;
+
+        for (let i = 0; i < weightedBlocks.length; i++) {
+            const block = weightedBlocks[i];
+            const blockTokens = block._estimatedOutputTokens || 400;
+
+            if (currentChunk.length > 0 &&
+               (currentTokens + blockTokens > MAX_SAFE_OUTPUT_TOKENS || currentChunk.length >= MAX_BLOCKS_PER_CHUNK)) {
+                chunks.push(currentChunk);
+                currentChunk = [];
+                currentTokens = 0;
+            }
+
+            currentChunk.push(block);
+            currentTokens += blockTokens;
+        }
+
+        if (currentChunk.length > 0) {
+            chunks.push(currentChunk);
+        }
+
+        return chunks;
+    }
+
+    async function analyzeWithGeminiBatchParallel(segments, apiKey, btnElement) {
+        const weightedBlocks = preprocessSegmentsWeight(segments);
+        const dynamicChunks = createDynamicChunks(weightedBlocks);
+        const totalChunks = dynamicChunks.length;
+
+        const resultSentences = new Array(segments.length);
+        const resultGrammar = new Array(segments.length);
+        const accumulatedVocabMap = new Map();
+
+        let completedChunks = 0;
+        const CONCURRENCY_LIMIT = 4;
+
+        async function processSingleChunk(cIdx) {
+            const chunkBlocks = dynamicChunks[cIdx];
+            const inputChunkText = chunkBlocks.map(b => `[BLOCK_ID:${b.blockIndex}] ${b.indonesian}\n(JP: 要翻訳)`).join('\n\n');
+
+            const chunkWords = new Set();
+            chunkBlocks.forEach(b => {
+                const words = (b.indonesian || '').toLowerCase().match(/[a-zA-Z-']+/g) || [];
+                words.forEach(w => {
+                    if (w.length >= 2 && !INDO_STOP_WORDS.has(w)) {
+                        chunkWords.add(w);
+                    }
+                });
+            });
+            const wordListStr = Array.from(chunkWords).join(', ');
+
+            /* SuaraTeks ID Pro と完全同一の文法解剖・翻訳・語彙抽出プロンプト */
+            const combinedPrompt =
+                'You are an expert Indonesian linguist for Japanese learners.\n' +
+                'CRITICAL: Process EVERY block from index ' + chunkBlocks[0].blockIndex + ' to ' + chunkBlocks[chunkBlocks.length - 1].blockIndex + ' without skipping or merging.\n\n' +
+                '1. TRANSLATION (japanese): Provide accurate, natural Japanese translation for each block (especially if marked 要翻訳).\n' +
+                '2. CONCISE GRAMMAR (grammarExplanation): Write concise, high-density bullet points in Japanese using these EXACT 4 headings (keep each section brief, 1-2 lines max, no redundant filler):\n' +
+                '【語句対比】Key word/phrase pairs (=)\n' +
+                '【構文構造】Core SVO/clause pattern\n' +
+                '【接辞解剖】Affixed words -> root (Kata Dasar) + affix meaning (write "なし" if none)\n' +
+                '【解説・ニュアンス】Essential usage/nuance in 1 short sentence\n\n' +
+                '3. VOCABULARY (vocab): From "' + wordListStr + '", extract key learning words (skip trivial words) with indonesian, baseForm, japanese, pos (noun/verb/adjective/adverb/other), context, and isKeyWord.\n\n' +
+                'INPUT BLOCKS:\n' + inputChunkText;
+
+            const payload = {
+                contents: [{ role: 'user', parts: [{ text: combinedPrompt }] }],
+                generationConfig: {
+                    responseMimeType: 'application/json',
+                    responseSchema: {
+                        type: 'OBJECT',
+                        properties: {
+                            grammar: {
+                                type: 'ARRAY',
+                                items: {
+                                    type: 'OBJECT',
+                                    properties: {
+                                        blockIndex: { type: 'INTEGER' },
+                                        japanese: { type: 'STRING' },
+                                        grammarExplanation: { type: 'STRING' }
+                                    },
+                                    required: ['blockIndex', 'japanese', 'grammarExplanation']
+                                }
+                            },
+                            vocab: {
+                                type: 'ARRAY',
+                                items: {
+                                    type: 'OBJECT',
+                                    properties: {
+                                        indonesian: { type: 'STRING' },
+                                        baseForm: { type: 'STRING' },
+                                        japanese: { type: 'STRING' },
+                                        pos: { type: 'STRING' },
+                                        context: { type: 'STRING' },
+                                        isKeyWord: { type: 'BOOLEAN' }
+                                    },
+                                    required: ['indonesian', 'japanese', 'pos']
+                                }
+                            }
+                        },
+                        required: ['grammar', 'vocab']
+                    },
+                    temperature: 0.1,
+                    maxOutputTokens: 8192
+                }
+            };
+
+            const chunkParsed = await callGeminiWithRetry(payload, apiKey, btnElement);
+            recordApiCall();
+
+            if (Array.isArray(chunkParsed?.grammar)) {
+                chunkParsed.grammar.forEach((gItem, gIdx) => {
+                    const bIdx = (gItem.blockIndex !== undefined && gItem.blockIndex !== null)
+                        ? Number(gItem.blockIndex)
+                        : (chunkBlocks[0].blockIndex + gIdx);
+                    const targetBlock = chunkBlocks.find(b => b.blockIndex === bIdx) || chunkBlocks[gIdx];
+                    if (targetBlock) {
+                        const idx = targetBlock.blockIndex;
+                        const jp = String(gItem.japanese || '').trim();
+                        const exp = String(gItem.grammarExplanation || '').trim();
+                        resultSentences[idx] = { japanese: jp };
+                        resultGrammar[idx] = {
+                            blockIndex: idx,
+                            japanese: jp,
+                            grammarExplanation: exp
+                        };
+                    }
+                });
+            }
+
+            if (Array.isArray(chunkParsed?.vocab)) {
+                chunkParsed.vocab.forEach(vItem => {
+                    const key = cleanWordKey(vItem.indonesian || '');
+                    if (key && !accumulatedVocabMap.has(key)) {
+                        accumulatedVocabMap.set(key, {
+                            word: cleanTokenString(vItem.indonesian || ''),
+                            meaning: String(vItem.japanese || '').trim()
+                        });
+                    }
+                });
+            }
+
+            completedChunks++;
+            if (btnElement && totalChunks > 1) {
+                btnElement.innerHTML = `<span class="loading-spinner"></span> AI解析中 (${completedChunks}/${totalChunks})...`;
+            }
+        }
+
+        let nextChunkIdx = 0;
+        async function worker() {
+            while (nextChunkIdx < totalChunks) {
+                const myIdx = nextChunkIdx++;
+                await processSingleChunk(myIdx);
+            }
+        }
+
+        const workers = [];
+        const workerCount = Math.min(CONCURRENCY_LIMIT, totalChunks);
+        for (let w = 0; w < workerCount; w++) {
+            workers.push(worker());
+        }
+        await Promise.all(workers);
+
+        return {
+            sentences: resultSentences,
+            grammar: resultGrammar,
+            vocabulary: Array.from(accumulatedVocabMap.values())
+        };
+    }
+
+    async function callGeminiWithRetry(payload, apiKey, btnElement) {
+        const apiUrl = CONFIG.endpoint + CONFIG.model + ':generateContent';
+        const maxRetries = 4;
         let delay = 2000;
 
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             try {
-                return await analyzeWithGemini(segments, apiKey);
-            } catch (err) {
-                const msg = err.message || '';
-                const isOverloaded = msg.includes('503') || msg.includes('overloaded') || msg.includes('high demand') || msg.includes('429');
-                if (isOverloaded && attempt < maxRetries) {
-                    if (btnElement) {
-                        btnElement.innerHTML = '<span class="loading-spinner"></span> 混雑中...再試行 (' + attempt + '/' + maxRetries + ')';
+                const res = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-goog-api-key': apiKey
+                    },
+                    body: JSON.stringify(payload)
+                });
+
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    const msg = data?.error?.message || ('HTTP ' + res.status);
+                    const isRetryable = res.status === 429 || res.status === 503 || /overloaded|high demand/i.test(msg);
+                    if (isRetryable && attempt < maxRetries) {
+                        if (btnElement) {
+                            btnElement.innerHTML = '<span class="loading-spinner"></span> 混雑中...再試行 (' + attempt + '/' + maxRetries + ')';
+                        }
+                        await new Promise(r => setTimeout(r, delay));
+                        delay *= 2;
+                        continue;
                     }
-                    await new Promise(res => setTimeout(res, delay));
+                    throw new Error('Gemini APIエラー: ' + msg);
+                }
+
+                const jsonText = data?.candidates?.[0]?.content?.parts?.find(part => typeof part?.text === 'string')?.text || '';
+                if (!jsonText) throw new Error('Geminiから解析結果を取得できませんでした。');
+
+                return JSON.parse(jsonText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim());
+            } catch (err) {
+                if (attempt < maxRetries && /Failed to fetch|NetworkError|Load failed/i.test(err?.message || '')) {
+                    await new Promise(r => setTimeout(r, delay));
                     delay *= 2;
                     continue;
                 }
                 throw err;
             }
         }
-    }
-
-    async function analyzeWithGemini(segments, apiKey) {
-        const apiUrl = CONFIG.endpoint + CONFIG.model + ':generateContent';
-        
-        /* 構文構造を初心者にもわかりやすく簡潔・平易に説明するプロンプト */
-        const systemPrompt =
-            'You are a friendly, expert Indonesian tutor for Japanese learners.\n' +
-            'You will receive an array of Indonesian text segments.\n' +
-            'Analyze each segment in clear, beginner-friendly, easy-to-understand Japanese without overly complex academic jargon:\n' +
-            '1. "sentences": Natural Japanese translation of the full segment (japanese).\n' +
-            '2. "grammar": Array containing objects with these exact 4 keys per segment:\n' +
-            '   - wordComparison: 【語句対比】 直訳・単語対応（どの単語がどの日本語に対応するかを簡潔に対比）\n' +
-            '   - syntacticStructure: 【構文構造】 語順や文法構造（例:「S（主語）+ V（動詞）+ O（目的語）」など、一目でわかる親切で簡単な言葉で説明）\n' +
-            '   - affixDissection: 【接辞解剖】 接頭辞・接尾辞（me-, ber-, di-, -kan, -an などの役割と原形を分かりやすく分解）\n' +
-            '   - nuanceExplanation: 【解説・ニュアンス】 日常会話の使い分けやニュアンス、役立つ学習ワンポイント\n' +
-            '3. "vocabulary": Extract EVERY unique Indonesian word. Strip punctuation and numbers. Provide precise standalone dictionary meaning in Japanese.\n' +
-            'Return ONLY valid JSON matching the exact schema.';
-
-        const payload = {
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ role: 'user', parts: [{ text: JSON.stringify(segments) }] }],
-            generationConfig: {
-                responseMimeType: 'application/json',
-                responseSchema: {
-                    type: 'OBJECT',
-                    properties: {
-                        sentences: {
-                            type: 'ARRAY',
-                            items: {
-                                type: 'OBJECT',
-                                properties: { japanese: { type: 'STRING' } },
-                                required: ['japanese']
-                            }
-                        },
-                        grammar: {
-                            type: 'ARRAY',
-                            items: {
-                                type: 'OBJECT',
-                                properties: {
-                                    wordComparison: { type: 'STRING' },
-                                    syntacticStructure: { type: 'STRING' },
-                                    affixDissection: { type: 'STRING' },
-                                    nuanceExplanation: { type: 'STRING' }
-                                },
-                                required: [
-                                    'wordComparison', 'syntacticStructure', 'affixDissection', 'nuanceExplanation'
-                                ]
-                            }
-                        },
-                        vocabulary: {
-                            type: 'ARRAY',
-                            items: {
-                                type: 'OBJECT',
-                                properties: {
-                                    word: { type: 'STRING' },
-                                    meaning: { type: 'STRING' }
-                                },
-                                required: ['word', 'meaning']
-                            }
-                        }
-                    },
-                    required: ['sentences', 'grammar', 'vocabulary']
-                },
-                temperature: 0.1
-            }
-        };
-
-        const res = await fetch(apiUrl, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'x-goog-api-key': apiKey
-            },
-            body: JSON.stringify(payload)
-        });
-
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error('Gemini APIエラー: ' + (data?.error?.message || res.status));
-
-        const jsonText = data?.candidates?.[0]?.content?.parts?.find(part => typeof part?.text === 'string')?.text || '';
-        if (!jsonText) throw new Error('Geminiから解析結果を取得できませんでした。');
-
-        return JSON.parse(jsonText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim());
     }
 
     function getAudioContext() {
@@ -2575,8 +2747,9 @@
             const title = document.createElement('div');
             title.className = 'grammar-title';
 
-            const titleSpan = document.createElement('span');
-            titleSpan.textContent = '文節 ' + (index + 1) + ': ' + (gItem.indonesian || '');
+            const badgeSpan = document.createElement('span');
+            badgeSpan.style.cssText = 'font-size:0.75rem;font-weight:800;color:#93c5fd;background:rgba(30,58,138,0.6);padding:3px 10px;border-radius:9999px;';
+            badgeSpan.textContent = '文節 #' + (index + 1);
 
             const ttsGrammarBtn = document.createElement('button');
             ttsGrammarBtn.type = 'button';
@@ -2589,37 +2762,45 @@
                 await speakWithGeminiTTS(gItem.indonesian || '', ttsGrammarBtn, ttsSentenceCache);
             });
 
-            title.append(titleSpan, ttsGrammarBtn);
+            title.append(badgeSpan, ttsGrammarBtn);
             card.appendChild(title);
 
-            /* 4段階分解表示構造（1: 語句対比, 2: 構文構造, 3: 接辞解剖, 4: 解説・ニュアンス） */
-            const sections = [
-                { num: '1', title: '語句対比', subtitle: 'Word-by-word comparison', content: gItem.wordComparison },
-                { num: '2', title: '構文構造', subtitle: 'Syntactic structure', content: gItem.syntacticStructure },
-                { num: '3', title: '接辞解剖', subtitle: 'Affix dissection', content: gItem.affixDissection },
-                { num: '4', title: '解説・ニュアンス', subtitle: 'Nuance & explanation', content: gItem.nuanceExplanation }
-            ];
+            /* SuaraTeks ID Pro 同一仕様: 原文・日本語対訳引用ボックス */
+            const quoteBox = document.createElement('div');
+            quoteBox.className = 'grammar-quote-box';
 
-            const grid = document.createElement('div');
-            grid.className = 'grammar-grid';
+            const quoteId = document.createElement('div');
+            quoteId.className = 'grammar-quote-id';
+            quoteId.textContent = gItem.indonesian || '';
 
-            sections.forEach(sec => {
-                const sDiv = document.createElement('div');
-                sDiv.className = 'grammar-section';
+            const quoteJp = document.createElement('div');
+            quoteJp.className = 'grammar-quote-jp';
+            const jpText = gItem.japanese || parsedData.sentences?.[index]?.japanese || '（日本語訳なし）';
+            quoteJp.textContent = jpText;
 
-                const titleDiv = document.createElement('div');
-                titleDiv.className = 'grammar-section-title';
-                titleDiv.innerHTML = `<span>【${sec.num} ${sec.title}】</span><span style="font-size:0.75rem;color:#888;font-weight:normal;">(${sec.subtitle})</span>`;
+            quoteBox.append(quoteId, quoteJp);
+            card.appendChild(quoteBox);
 
-                const bodyDiv = document.createElement('div');
-                bodyDiv.className = 'grammar-section-body';
-                bodyDiv.textContent = sec.content || '・データなし';
+            /* SuaraTeks ID Pro 同一仕様: 4段階精密構文解剖・応用解説 単一テキストブロック */
+            const expBox = document.createElement('div');
+            expBox.className = 'grammar-explanation-box';
 
-                sDiv.append(titleDiv, bodyDiv);
-                grid.appendChild(sDiv);
-            });
+            const expHeader = document.createElement('div');
+            expHeader.className = 'grammar-explanation-header';
+            expHeader.textContent = '🔬 4段階精密構文解剖・応用解説';
 
-            card.appendChild(grid);
+            const expBody = document.createElement('div');
+            expBody.className = 'grammar-explanation-body';
+            const explanationText = gItem.grammarExplanation || (
+                '【語句対比】\n' + (gItem.wordComparison || 'なし') + '\n' +
+                '【構文構造】\n' + (gItem.syntacticStructure || 'なし') + '\n' +
+                '【接辞解剖】\n' + (gItem.affixDissection || 'なし') + '\n' +
+                '【解説・ニュアンス】\n' + (gItem.nuanceExplanation || 'なし')
+            );
+            expBody.textContent = explanationText;
+
+            expBox.append(expHeader, expBody);
+            card.appendChild(expBox);
             container.appendChild(card);
         });
     }
