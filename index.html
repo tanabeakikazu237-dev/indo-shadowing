@@ -1276,9 +1276,7 @@
 
     <div id="toast"></div>
 
-</div>
-
-<script>
+    <script>
 (() => {
 
     'use strict';
@@ -1294,8 +1292,8 @@
     };
 
     const TTS_DB_CONFIG = {
-        dbName: 'IndoShadowingTTSCacheDB',
-        dbVersion: 1,
+        dbName: 'SuaraTeksIDProDB',
+        dbVersion: 2,
         storeName: 'tts_audio_cache',
         maxMemoryCache: 60
     };
@@ -1364,7 +1362,7 @@
         }
     }
 
-    /* ---------- IndexedDB Persistent WAV Cache Helpers ---------- */
+    /* ---------- IndexedDB Persistent WAV Cache Helpers (SuaraTeks ID Pro 同一DBスキーマ) ---------- */
     function openTtsIndexedDB() {
         return new Promise((resolve, reject) => {
             const req = indexedDB.open(TTS_DB_CONFIG.dbName, TTS_DB_CONFIG.dbVersion);
@@ -1372,6 +1370,9 @@
             req.onsuccess = () => resolve(req.result);
             req.onupgradeneeded = (event) => {
                 const db = event.target.result;
+                if (!db.objectStoreNames.contains('sessions')) {
+                    db.createObjectStore('sessions', { keyPath: 'id' });
+                }
                 if (!db.objectStoreNames.contains(TTS_DB_CONFIG.storeName)) {
                     db.createObjectStore(TTS_DB_CONFIG.storeName, { keyPath: 'cacheKey' });
                 }
@@ -1496,7 +1497,7 @@
         return new Blob([buffer], { type: 'audio/wav' });
     }
 
-    /* ---------- SuaraTeks ID Pro Identical Streaming & Cloud TTS Engine ---------- */
+    /* ---------- SuaraTeks ID Pro 同一仕様: GeminiStreamingTTS Engine ---------- */
     class GeminiStreamingTTS {
         constructor() {
             this.audioCtx = null;
@@ -1513,12 +1514,8 @@
             this.oauthAccessToken = null;
             this.oauthTokenExpiresAt = 0;
 
-            // Pause / Resume Tracking
+            // Pause / Resume State (シャドーイングUIの1回タップ/長押し一時停止操作を維持)
             this.isPaused = false;
-            this.pausedAtTime = 0;
-            this.activeBuffer = null;
-            this.playbackStartTime = 0;
-            this.playbackOffset = 0;
 
             this.activeUi = {
                 btnElement: null,
@@ -1534,6 +1531,7 @@
             this.oauthTokenExpiresAt = 0;
         }
 
+        // PEM秘密鍵を Web Crypto API (RSASSA-PKCS1-v1_5 / SHA-256) の非抽出CryptoKeyへ変換
         async importServiceAccountPrivateKey(pemKey, clientEmail) {
             if (this.cachedCryptoKey && this.cachedKeyClientEmail === clientEmail) {
                 return this.cachedCryptoKey;
@@ -1548,7 +1546,7 @@
                 'pkcs8',
                 binaryDer,
                 { name: 'RSASSA-PKCS1-v1_5', hash: { name: 'SHA-256' } },
-                false,
+                false, // extractable: false（メモリからの秘密鍵再抽出を禁止）
                 ['sign']
             );
             this.cachedCryptoKey = cryptoKey;
@@ -1567,6 +1565,7 @@
             return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
         }
 
+        // サービスアカウントJSONから OAuth2 アクセストークンを生成・キャッシュ（有効期限1時間）
         async getCloudTtsOAuthToken(saJson) {
             const nowSec = Math.floor(Date.now() / 1000);
             if (this.oauthAccessToken && nowSec < (this.oauthTokenExpiresAt - 120)) {
@@ -1619,6 +1618,7 @@
             return this.oauthAccessToken;
         }
 
+        // L1 LRU メモリキャッシュ取得（参照された要素を最新位置へ移動）
         getMemoryCache(cacheKey) {
             if (!this.memoryBufferCache.has(cacheKey)) return null;
             const buf = this.memoryBufferCache.get(cacheKey);
@@ -1627,6 +1627,7 @@
             return buf;
         }
 
+        // L1 LRU メモリキャッシュ保存（TTS_DB_CONFIG.maxMemoryCache 超過時は最古を破棄）
         setMemoryCache(cacheKey, audioBuffer) {
             if (this.memoryBufferCache.has(cacheKey)) {
                 this.memoryBufferCache.delete(cacheKey);
@@ -1669,8 +1670,6 @@
             this.activeSources = [];
             this.nextPlayTime = 0;
             this.isPaused = false;
-            this.activeBuffer = null;
-            this.playbackOffset = 0;
 
             if (this.activeUi.btnElement) {
                 setTTSButtonState(this.activeUi.btnElement, 'ready');
@@ -1702,7 +1701,7 @@
         }
 
         normalizeCacheKey(text, isWord) {
-            const clean = this.cleanTextForSpeech(text, isWord).normalize('NFKC').toLowerCase();
+            const clean = this.cleanTextForSpeech(text, isWord).toLowerCase();
             return (isWord ? 'w:' : 's:') + clean;
         }
 
@@ -1728,7 +1727,6 @@
             source.playbackRate.value = rate;
             source.connect(ctx.destination);
 
-            this.activeBuffer = audioBuffer;
             this.activeSources.push(source);
             updateAudioControls();
 
@@ -1742,6 +1740,7 @@
             source.start(0);
         }
 
+        // 文節・単語共通：Google Cloud Text-to-Speech API（OAuth2 Bearer認証・超高速・文字数課金のみ）
         async speakViaCloudTts(saJson, targetText, cacheKey, isWord, reqId) {
             const abortCtrl = new AbortController();
             this.activeAbortController = abortCtrl;
@@ -1807,6 +1806,7 @@
                     return;
                 } catch (err) {
                     if (err && err.name === 'AbortError') throw err;
+                    // 認証・権限・API未有効化エラー（400/401/403/404）の場合は以降のボイス試行と次回以降のCloud TTS試行を即時スキップ
                     if (err && (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404)) {
                         this.cloudTtsAvailable = false;
                         updateServiceAccountStatusUI();
@@ -1862,6 +1862,7 @@
             this.activeAbortController = abortCtrl;
             let lastErr = null;
 
+            // 単語をGemini TTSでフォールバック発音する場合は、400エラー防止のため明確なインドネシア語読み上げ指示を付与
             const textVariants = isWord
                 ? ['Ucapkan kata bahasa Indonesia berikut dengan jelas: "' + speechText + '"']
                 : [speechText];
@@ -1874,7 +1875,7 @@
                     if (reqId !== this.currentRequestId) return;
                     const targetText = textVariants[vIdx];
 
-                    // gemini-2.5-flash-preview-tts は parts のみを送信（role:"user" は 400 Bad Request 回避のため除外）
+                    // ★重要: gemini-2.5-flash-preview-tts は role:"user" を含めると 400 Bad Request になるため parts のみを送信
                     const payload = {
                         contents: [{
                             parts: [{ text: targetText }]
@@ -2143,6 +2144,7 @@
                     } catch (cloudErr) {
                         if (cloudErr && cloudErr.name === 'AbortError') throw cloudErr;
                         console.warn('[CloudTTS Fallback to Gemini]', cloudErr.message);
+                        showToast('Cloud TTS切替フォールバック: ' + cloudErr.message.slice(0, 80));
                         if (!apiKey) {
                             throw cloudErr;
                         }
@@ -2165,10 +2167,8 @@
         updateActivePlaybackRate(newRate) {
             this.activeSources.forEach(src => {
                 try {
-                    src.playbackRate.setValueAtTime(newRate, this.audioCtx.currentTime);
-                } catch (_) {
-                    try { src.playbackRate.value = newRate; } catch (__) {}
-                }
+                    src.playbackRate.value = newRate;
+                } catch (_) {}
             });
         }
     }
