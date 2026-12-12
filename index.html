@@ -347,14 +347,29 @@
     <div id="apiKeyModal" class="fixed inset-0 bg-slate-900/60 hidden flex items-center justify-center p-4 z-50">
         <div class="bg-white dark:bg-slate-800 rounded-xl p-4 max-w-sm w-full space-y-3 shadow-xl border border-slate-200 dark:border-slate-700">
             <h3 class="font-bold text-sm text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                <i class="fa-solid fa-key text-amber-500"></i> Gemini API Key 設定
+                <i class="fa-solid fa-key text-amber-500"></i> API Key 設定
             </h3>
             <div id="apiKeyNotice" class="hidden p-2 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded text-[11px] text-amber-800 dark:text-amber-200 font-medium leading-snug">
-                <i class="fa-solid fa-triangle-exclamation mr-1 text-amber-600"></i> APIキー認証エラーです。Google AI Studioで新しいAPI Keyを取得・作成して貼り付けてください。
+                <i class="fa-solid fa-triangle-exclamation mr-1 text-amber-600"></i> APIキー認証エラーです。有効なキーを取得・作成して貼り付けてください。
             </div>
-            <p class="text-[10px] text-slate-400">Google AI Studio (https://aistudio.google.com/) で取得した API Key を入力してください</p>
-            <input type="password" id="apiKeyInput" placeholder="API Key (AQ... または AIza...)" class="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-600 text-xs dark:bg-slate-900 font-mono text-slate-800 dark:text-slate-100 focus:outline-none focus:border-red-500">
-            <div class="flex justify-end gap-2">
+
+            <div class="space-y-1">
+                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    1. Gemini API Key <span class="text-red-600">*必須</span>（解析・文節TTS用）
+                </label>
+                <p class="text-[10px] text-slate-400">Google AI Studio で取得した API Key を入力</p>
+                <input type="password" id="apiKeyInput" placeholder="AIza..." class="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-600 text-xs dark:bg-slate-900 font-mono text-slate-800 dark:text-slate-100 focus:outline-none focus:border-red-500">
+            </div>
+
+            <div class="space-y-1 pt-1 border-t border-slate-100 dark:border-slate-700">
+                <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    2. Cloud Text-to-Speech API Key <span class="text-emerald-600 font-normal">（単語発音専用・任意）</span>
+                </label>
+                <p class="text-[10px] text-slate-400 leading-tight">Google Cloud Console で「Cloud Text-to-Speech API」を有効化したキーを設定すると単語が超高速発音されます（未設定時はGeminiで代用）</p>
+                <input type="password" id="cloudTtsKeyInput" placeholder="AIza...（未入力でも動作します）" class="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-600 text-xs dark:bg-slate-900 font-mono text-slate-800 dark:text-slate-100 focus:outline-none focus:border-emerald-500">
+            </div>
+
+            <div class="flex justify-end gap-2 pt-1">
                 <button onclick="closeModal('apiKeyModal')" class="px-3 py-1 text-xs text-slate-500 hover:text-slate-700">キャンセル</button>
                 <button onclick="saveApiKeyFromModal()" class="px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-bold">保存して再開</button>
             </div>
@@ -367,7 +382,7 @@
         const DB_VERSION = 2;
         const STORE_NAME = 'sessions';
         const TTS_STORE_NAME = 'tts_audio_cache';
-        const MAX_MEMORY_AUDIO_CACHE = 60; // L1 LRU Memory Cache 上限（モバイルメモリ保護）
+        const MAX_MEMORY_AUDIO_CACHE = 60;
 
         // REST TTS candidate models（gemini-2.5-flash-preview-tts を最優先）
         const REST_TTS_MODEL_CANDIDATES = [
@@ -387,7 +402,7 @@
             'dengan','oleh','maka','kalau','sebab','karena','bahwa','saat','ketika','ada','adalah'
         ]);
 
-        // ---------- HTML Escaping Utilities (XSS & Quote Safety) ----------
+        // ---------- XSS Prevention / HTML Escaping Utilities ----------
         function escapeHtml(str) {
             return String(str || '')
                 .replace(/&/g, '&amp;')
@@ -590,7 +605,7 @@
                 this.nextPlayTime = 0;
                 this.currentRequestId = 0;
                 this.activeAbortController = null;
-                this.cloudTtsAvailable = true; // Cloud TTS 権限エラー時に自動でスキップするフラグ
+                this.cloudTtsAvailable = true;
 
                 this.activeUi = {
                     type: null,      // 'block' | 'word'
@@ -721,8 +736,8 @@
             }
 
             // 単語専用：Google Cloud Text-to-Speech API（超高速・履歴蓄積なし・文字数課金のみ）
-            async speakWordViaCloudTts(apiKey, wordText, cacheKey, reqId) {
-                var cleanKey = String(apiKey || '').trim();
+            async speakWordViaCloudTts(cloudApiKey, wordText, cacheKey, reqId) {
+                var cleanKey = String(cloudApiKey || '').trim();
                 var abortCtrl = new AbortController();
                 this.activeAbortController = abortCtrl;
                 var url = 'https://texttospeech.googleapis.com/v1/text:synthesize?key=' + encodeURIComponent(cleanKey);
@@ -840,8 +855,9 @@
                 this.activeAbortController = abortCtrl;
                 var lastErr = null;
 
-                var textVariants = isWord && !/[.!?]$/.test(speechText)
-                    ? [speechText, speechText + "."]
+                // 単語をGemini TTSでフォールバック発音する場合は、400エラー防止のため明確なインドネシア語読み上げ指示を付与
+                var textVariants = isWord
+                    ? ['Ucapkan kata bahasa Indonesia berikut dengan jelas: "' + speechText + '"']
                     : [speechText];
 
                 for (var m = 0; m < REST_TTS_MODEL_CANDIDATES.length; m++) {
@@ -1005,6 +1021,7 @@
                             });
                             if (!res2.ok) {
                                 var errBody2 = await res2.text();
+                                console.warn('[Gemini TTS 400/Error Detail]', errBody2);
                                 throw new Error('REST TTS (' + modelName + ') HTTP ' + res2.status + ': ' + errBody2);
                             }
                             var data = await res2.json();
@@ -1111,10 +1128,11 @@
                 try {
                     this.ensureAudioContext();
                     if (isWord) {
-                        // Cloud TTS が利用可能な場合のみ優先試行し、400/403等なら以降は即 Gemini TTS へ直行
-                        if (this.cloudTtsAvailable) {
+                        // 専用の Cloud TTS API Key が設定されている場合は最優先で使用（未設定なら Gemini API Key を試行）
+                        var cloudKey = getCloudTtsApiKey() || apiKey;
+                        if (this.cloudTtsAvailable && cloudKey) {
                             try {
-                                await this.speakWordViaCloudTts(apiKey, speechText, cacheKey, reqId);
+                                await this.speakWordViaCloudTts(cloudKey, speechText, cacheKey, reqId);
                                 return;
                             } catch (cloudErr) {
                                 if (cloudErr && cloudErr.name === 'AbortError') throw cloudErr;
@@ -1305,6 +1323,11 @@
 
         function getApiKey() { 
             var key = localStorage.getItem('suarateks_gemini_key') || '';
+            return String(key).trim().replace(/^["']|["']$/g, '');
+        }
+
+        function getCloudTtsApiKey() {
+            var key = localStorage.getItem('suarateks_cloud_tts_key') || '';
             return String(key).trim().replace(/^["']|["']$/g, '');
         }
 
@@ -2555,6 +2578,8 @@
             if (modalId === 'apiKeyModal') {
                 var input = document.getElementById('apiKeyInput');
                 if (input) input.value = getApiKey();
+                var cloudInput = document.getElementById('cloudTtsKeyInput');
+                if (cloudInput) cloudInput.value = getCloudTtsApiKey();
                 var notice = document.getElementById('apiKeyNotice');
                 if (notice) {
                     if (showNotice) notice.classList.remove('hidden');
@@ -2574,12 +2599,19 @@
             if (!input) return;
             var key = String(input.value || '').trim().replace(/^["']|["']$/g, '');
             localStorage.setItem('suarateks_gemini_key', key);
+
+            var cloudInput = document.getElementById('cloudTtsKeyInput');
+            if (cloudInput) {
+                var cloudKey = String(cloudInput.value || '').trim().replace(/^["']|["']$/g, '');
+                localStorage.setItem('suarateks_cloud_tts_key', cloudKey);
+            }
+
             // 新しいAPI Key設定時にCloud TTSの可用性フラグをリセット
             if (window.liveTtsEngine) {
                 window.liveTtsEngine.cloudTtsAvailable = true;
             }
             closeModal('apiKeyModal');
-            showToast('Gemini API Key を保存しました', 'info');
+            showToast('API Key を保存しました', 'info');
         }
 
         function showToast(message, type) {
