@@ -838,6 +838,15 @@
         <div id="header-right" style="display:flex;gap:6px;align-items:center;">
             <button
                 class="icon-btn"
+                id="reload-app-btn"
+                type="button"
+                title="ページを再読み込み"
+            >
+                ↻
+            </button>
+
+            <button
+                class="icon-btn"
                 id="fontsize-toggle-btn"
                 type="button"
                 title="文字サイズ変更"
@@ -1316,7 +1325,9 @@
         maxHistory: 3,
         cacheVersion: 31,
         ttsVoice: 'Puck',
-        ttsLanguageCode: 'id-ID'
+        ttsLanguageCode: 'id-ID',
+        maxOutputTokens: 65536,
+        thinkingBudget: 1024
     };
 
     const INDO_STOP_WORDS = new Set([
@@ -2199,6 +2210,79 @@
         }
     }
 
+    function safeParseTruncatedJson(jsonString) {
+        if (!jsonString) throw new Error('Geminiから応答が返されませんでした');
+        let raw = String(jsonString).trim();
+
+        try { return JSON.parse(raw); } catch (_) {}
+
+        const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)(?:```|$)/i);
+        if (fenceMatch && fenceMatch[1]) {
+            const fenceContent = fenceMatch[1].trim();
+            try { return JSON.parse(fenceContent); } catch (_) {}
+            raw = fenceContent;
+        } else {
+            raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        }
+
+        try { return JSON.parse(raw); } catch (_) {}
+
+        const firstBrace = raw.indexOf('{');
+        const firstBracket = raw.indexOf('[');
+        let startIdx = -1;
+
+        if (firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) {
+            startIdx = firstBrace;
+        } else if (firstBracket !== -1) {
+            startIdx = firstBracket;
+        }
+
+        let candidate = raw;
+        if (startIdx !== -1) {
+            const lastBrace = raw.lastIndexOf('}');
+            const lastBracket = raw.lastIndexOf(']');
+            const endIdx = Math.max(lastBrace, lastBracket);
+            candidate = endIdx > startIdx ? raw.substring(startIdx, endIdx + 1) : raw.substring(startIdx);
+            try { return JSON.parse(candidate); } catch (_) {}
+        }
+
+        const sanitized = candidate.replace(/"(?:[^"\\]|\\.)*"/g, (m) => {
+            return m.replace(/[\r\n\t]/g, (c) => {
+                if (c === '\r') return '';
+                if (c === '\n') return '\\n';
+                if (c === '\t') return '\\t';
+                return c;
+            });
+        });
+        try { return JSON.parse(sanitized); } catch (_) {}
+
+        const noTrailingCommas = sanitized.replace(/,\s*([}\]])/g, '$1');
+        try { return JSON.parse(noTrailingCommas); } catch (_) {}
+
+        let openQuotes = false;
+        const stack = [];
+        let repaired = '';
+        for (let i = 0; i < noTrailingCommas.length; i++) {
+            const ch = noTrailingCommas[i];
+            const prevCh = i > 0 ? noTrailingCommas[i - 1] : '';
+            if (ch === '"' && prevCh !== '\\') openQuotes = !openQuotes;
+            if (!openQuotes) {
+                if (ch === '{' || ch === '[') stack.push(ch);
+                else if (ch === '}' || ch === ']') { if (stack.length > 0) stack.pop(); }
+            }
+            repaired += ch;
+        }
+        if (openQuotes) repaired += '"';
+        while (stack.length > 0) {
+            const top = stack.pop();
+            repaired += (top === '{' ? '}' : ']');
+        }
+        repaired = repaired.replace(/,\s*([}\]])/g, '$1');
+
+        try { return JSON.parse(repaired); } catch (_) {}
+        throw new Error('JSONの構造解析に失敗しました');
+    }
+
     function getApiKey() {
         try {
             const key = localStorage.getItem(STORAGE.apiKey) || '';
@@ -2862,7 +2946,23 @@
         }
     }
 
-    /* SuaraTeks ID Pro 同一仕様: 前処理重み付け＆動的バッチ分割 */
+    /* SuaraTeks ID Pro 同一仕様: 前処理重み付け＆動的バッチ分割（出力上限65536・安全閾値6500最適化） */
+    function estimateChunkTokens(chunkBlocks) {
+        let totalIndoChars = 0;
+        let totalJapChars = 0;
+        chunkBlocks.forEach(b => {
+            totalIndoChars += (b.indonesian || '').length;
+            totalJapChars += (b.japanese || '').length;
+        });
+        const inputTokensEst = Math.ceil(totalIndoChars / 3.5) + Math.ceil(totalJapChars / 1.5) + 600;
+        const outputTokensEst = chunkBlocks.length * 200;
+        return {
+            inputTokens: inputTokensEst,
+            outputTokens: outputTokensEst,
+            isSafe: outputTokensEst < 6500
+        };
+    }
+
     function preprocessSegmentsWeight(segments) {
         return segments.map((indoText, idx) => {
             const words = indoText.toLowerCase().match(/[a-zA-Z-']+/g) || [];
@@ -2883,8 +2983,8 @@
     }
 
     function createDynamicChunks(weightedBlocks) {
-        const MAX_SAFE_OUTPUT_TOKENS = 4200;
-        const MAX_BLOCKS_PER_CHUNK = 12;
+        const MAX_SAFE_OUTPUT_TOKENS = 6500;
+        const MAX_BLOCKS_PER_CHUNK = 8;
 
         const chunks = [];
         let currentChunk = [];
@@ -2892,10 +2992,12 @@
 
         for (let i = 0; i < weightedBlocks.length; i++) {
             const block = weightedBlocks[i];
-            const blockTokens = block._estimatedOutputTokens || 400;
+            const blockTokens = block._estimatedOutputTokens || 200;
+            const candidate = currentChunk.concat(block);
+            const tokenEst = estimateChunkTokens(candidate);
 
             if (currentChunk.length > 0 &&
-               (currentTokens + blockTokens > MAX_SAFE_OUTPUT_TOKENS || currentChunk.length >= MAX_BLOCKS_PER_CHUNK)) {
+               (!tokenEst.isSafe || currentTokens + blockTokens > MAX_SAFE_OUTPUT_TOKENS || currentChunk.length >= MAX_BLOCKS_PER_CHUNK)) {
                 chunks.push(currentChunk);
                 currentChunk = [];
                 currentTokens = 0;
@@ -2990,7 +3092,10 @@
                         required: ['grammar', 'vocab']
                     },
                     temperature: 0.1,
-                    maxOutputTokens: 8192
+                    maxOutputTokens: CONFIG.maxOutputTokens,
+                    thinkingConfig: {
+                        thinkingBudget: CONFIG.thinkingBudget
+                    }
                 }
             };
 
@@ -3058,17 +3163,30 @@
     }
 
     async function callGeminiWithRetry(payload, apiKey, btnElement) {
-        const apiUrl = CONFIG.endpoint + CONFIG.model + ':generateContent';
+        const cleanKey = String(apiKey || getApiKey() || '').trim().replace(/^["']|["']$/g, '');
+        if (!cleanKey || cleanKey.length < 10) {
+            openSettings();
+            throw new Error('API Keyが正しく設定されていません。');
+        }
+
+        const apiUrl = CONFIG.endpoint + encodeURIComponent(CONFIG.model) + ':generateContent?key=' + encodeURIComponent(cleanKey);
         const maxRetries = 4;
         let delay = 2000;
+
+        if (!payload.generationConfig) {
+            payload.generationConfig = {
+                temperature: 0.1,
+                maxOutputTokens: CONFIG.maxOutputTokens,
+                thinkingConfig: { thinkingBudget: CONFIG.thinkingBudget }
+            };
+        }
 
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             try {
                 const res = await fetch(apiUrl, {
                     method: 'POST',
                     headers: {
-                        'Content-Type': 'application/json',
-                        'x-goog-api-key': apiKey
+                        'Content-Type': 'application/json'
                     },
                     body: JSON.stringify(payload)
                 });
@@ -3088,10 +3206,12 @@
                     throw new Error('Gemini APIエラー: ' + msg);
                 }
 
-                const jsonText = data?.candidates?.[0]?.content?.parts?.find(part => typeof part?.text === 'string')?.text || '';
+                const parts = data?.candidates?.[0]?.content?.parts;
+                if (!Array.isArray(parts)) throw new Error('Geminiから解析結果を取得できませんでした。');
+                const jsonText = parts.map(part => (typeof part?.text === 'string' ? part.text : '')).join('').trim();
                 if (!jsonText) throw new Error('Geminiから解析結果を取得できませんでした。');
 
-                return JSON.parse(jsonText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim());
+                return safeParseTruncatedJson(jsonText);
             } catch (err) {
                 if (attempt < maxRetries && /Failed to fetch|NetworkError|Load failed/i.test(err?.message || '')) {
                     await new Promise(r => setTimeout(r, delay));
@@ -3836,6 +3956,29 @@
         });
     }
 
+    function reloadWebApp() {
+        try {
+            stopSpeech();
+        } catch (_) {}
+        window.location.reload();
+    }
+
+    function resumeAudioContextOnReturn() {
+        try {
+            if (liveTtsEngine && liveTtsEngine.audioCtx && liveTtsEngine.audioCtx.state === 'suspended' && !liveTtsEngine.isPaused) {
+                liveTtsEngine.audioCtx.resume().catch(() => {});
+            }
+            updateTtsCacheCountUI();
+        } catch (_) {}
+    }
+
+    window.addEventListener('pageshow', resumeAudioContextOnReturn);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            resumeAudioContextOnReturn();
+        }
+    });
+
     window.addEventListener('load', () => {
         loadPersistentState();
         loadSentenceNotes();
@@ -3854,6 +3997,7 @@
             switchView('setup');
         });
 
+        $('reload-app-btn')?.addEventListener('click', reloadWebApp);
         $('fontsize-toggle-btn')?.addEventListener('click', cycleFontSize);
         $('settings-open-btn')?.addEventListener('click', openSettings);
         $('settings-cancel-btn')?.addEventListener('click', closeSettings);
