@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>インドネシア語 シャドーイング & 4段階文法解剖 & AIフラッシュカード</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
@@ -43,7 +43,7 @@
             height: 100dvh;
             display: flex;
             flex-direction: column;
-            padding: 12px;
+            padding: calc(env(safe-area-inset-top, 0px) + 12px) 12px calc(env(safe-area-inset-bottom, 0px) + 12px) 12px;
             color: var(--text-main);
             position: relative;
             box-shadow: 0 0 20px rgba(0,0,0,0.5);
@@ -51,7 +51,7 @@
 
         @media (min-width: 768px) {
             #app-container {
-                padding: 24px;
+                padding: calc(env(safe-area-inset-top, 0px) + 24px) 24px calc(env(safe-area-inset-bottom, 0px) + 24px) 24px;
             }
         }
 
@@ -62,6 +62,11 @@
             margin-bottom: 12px;
             flex-shrink: 0;
             min-height: 40px;
+            padding-top: 2px;
+        }
+
+        #header-back-btn {
+            margin-left: 4px;
         }
 
         h1 {
@@ -271,6 +276,17 @@
         .line-item.active {
             background-color: #1a2f4c !important;
             border-left: 4px solid var(--accent-color) !important;
+        }
+
+        .line-index-badge {
+            display: inline-block;
+            font-size: 0.72rem;
+            font-weight: 800;
+            color: #93c5fd;
+            background: rgba(30, 58, 138, 0.6);
+            padding: 2px 8px;
+            border-radius: 9999px;
+            margin-bottom: 6px;
         }
 
         .id-text {
@@ -586,6 +602,7 @@
             width: 100%;
             height: 100%;
             backface-visibility: hidden;
+            -webkit-backface-visibility: hidden;
             border-radius: 16px;
             display: flex;
             flex-direction: column;
@@ -781,7 +798,7 @@
 
         @media (max-width: 480px) {
             #app-container {
-                padding: 8px;
+                padding: calc(env(safe-area-inset-top, 0px) + 12px) 8px calc(env(safe-area-inset-bottom, 0px) + 8px) 8px;
             }
 
             h1 {
@@ -2845,7 +2862,7 @@
             };
         });
 
-        const rawVocab = Array.isArray(data?.vocabulary) ? data.vocabulary : [];
+        const rawVocab = Array.isArray(data?.vocabulary) ? data.vocabulary : (Array.isArray(data?.vocab) ? data.vocab : []);
         const map = new Map();
 
         rawVocab.forEach(v => {
@@ -3426,6 +3443,11 @@
                 }
             });
 
+            /* 文節番号バッジ（4段階文法解剖の # 番号と一致） */
+            const indexBadge = document.createElement('div');
+            indexBadge.className = 'line-index-badge';
+            indexBadge.textContent = '文節 #' + (index + 1);
+
             /* Indonesian text and Word Token creation */
             const idText = document.createElement('div');
             idText.className = 'id-text';
@@ -3452,7 +3474,7 @@
             jpText.className = 'jp-text';
             jpText.textContent = '💬 ' + (item.japanese || '（日本語訳なし）');
 
-            div.append(ttsBtn, noteBtn, idText, jpText);
+            div.append(ttsBtn, noteBtn, indexBadge, idText, jpText);
             if (sentenceNotes[noteKey]) {
                 const preview = document.createElement('div');
                 preview.className = 'note-preview';
@@ -3832,14 +3854,16 @@
     function updateCardDisplay() {
         if (!currentFilteredVocab?.length) return;
         const vocab = currentFilteredVocab[cardIndex];
-        const count = wordTapCounts[cleanWordKey(vocab.word)] || 0;
+        const wordText = vocab.word || vocab.indonesian || '';
+        const meaningText = vocab.meaning || vocab.japanese || '（意味未登録）';
+        const count = wordTapCounts[cleanWordKey(wordText)] || 0;
 
         $('card-counter').textContent = '単語 ' + (cardIndex + 1) + ' / ' + currentFilteredVocab.length;
-        $('front-card-word').textContent = vocab.word;
+        $('front-card-word').textContent = wordText;
         $('front-tap-badge').textContent = '📌 ' + count + '回';
-        $('back-card-meaning').textContent = vocab.meaning || '（意味未登録）';
+        $('back-card-meaning').textContent = meaningText;
         $('back-tap-badge').textContent = '📌 ' + count + '回';
-        $('back-card-word-sub').textContent = vocab.word;
+        $('back-card-word-sub').textContent = wordText;
 
         $('current-flashcard')?.classList.remove('flipped');
     }
